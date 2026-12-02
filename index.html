@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Identificador de Monedas</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: Arial, sans-serif; background: #f4efe6; color: #2b2b2b; }
+  header { background: #8a5a14; color: white; padding: 16px; text-align: center; font-size: 20px; font-weight: bold; }
+  nav { display: flex; }
+  nav button { flex: 1; padding: 14px; border: none; background: #d9c9a3; font-size: 16px; }
+  nav button.activo { background: #b08a3e; color: white; font-weight: bold; }
+  .pantalla { display: none; padding: 16px; }
+  .pantalla.visible { display: block; }
+  .boton { display: block; width: 100%; padding: 16px; margin: 12px 0; border: none; border-radius: 12px; background: #8a5a14; color: white; font-size: 18px; }
+  .boton.secundario { background: #5a7d3a; }
+  img.vista { width: 100%; border-radius: 12px; margin-top: 10px; }
+  .tarjeta { background: white; border-radius: 12px; padding: 14px; margin: 12px 0; box-shadow: 0 2px 6px rgba(0,0,0,.15); }
+  .tarjeta img { width: 100%; border-radius: 8px; }
+  .tarjeta h3 { margin: 8px 0 4px; }
+  input[type=text], input[type=password] { width: 100%; padding: 12px; font-size: 16px; border-radius: 8px; border: 1px solid #aaa; }
+  small { color: #666; }
+  #estado { text-align: center; font-weight: bold; margin: 10px 0; }
+</style>
+</head>
+<body>
+<header>🪙 Identificador de Monedas</header>
+<nav>
+  <button id="tabCamara" class="activo" onclick="mostrar('camara')">Cámara</button>
+  <button id="tabColeccion" onclick="mostrar('coleccion')">Mi colección</button>
+  <button id="tabAjustes" onclick="mostrar('ajustes')">Ajustes</button>
+</nav>
+
+<section id="camara" class="pantalla visible">
+  <input type="file" id="archivoFoto" accept="image/*" capture="environment" style="display:none">
+  <button class="boton" onclick="document.getElementById('archivoFoto').click()">📷 Tomar foto de moneda o billete</button>
+  <img id="vista" class="vista" style="display:none">
+  <div id="estado"></div>
+  <div id="resultado"></div>
+  <button id="btnGuardar" class="boton secundario" style="display:none" onclick="guardar()">⭐ Guardar en mi colección</button>
+</section>
+
+<section id="coleccion" class="pantalla">
+  <div id="lista"></div>
+</section>
+
+<section id="ajustes" class="pantalla">
+  <div class="tarjeta">
+    <h3>Clave de acceso de la IA</h3>
+    <p><small>Pega aquí tu clave de Anthropic (empieza con sk-ant-). Se guarda solo en tu celular.</small></p>
+    <input type="password" id="clave" placeholder="sk-ant-...">
+    <button class="boton" onclick="guardarClave()">Guardar clave</button>
+  </div>
+</section>
+
+<script>
+let fotoActual = null;
+let resultadoActual = null;
+
+function mostrar(nombre) {
+  ['camara','coleccion','ajustes'].forEach(n => {
+    document.getElementById(n).classList.toggle('visible', n === nombre);
+  });
+  document.getElementById('tabCamara').classList.toggle('activo', nombre === 'camara');
+  document.getElementById('tabColeccion').classList.toggle('activo', nombre === 'coleccion');
+  document.getElementById('tabAjustes').classList.toggle('activo', nombre === 'ajustes');
+  if (nombre === 'coleccion') pintarColeccion();
+  if (nombre === 'ajustes') document.getElementById('clave').value = localStorage.getItem('clave') || '';
+}
+
+function guardarClave() {
+  localStorage.setItem('clave', document.getElementById('clave').value.trim());
+  alert('Clave guardada');
+}
+
+function reducirImagen(archivo) {
+  return new Promise(resolve => {
+    const lector = new FileReader();
+    lector.onload = e => {
+      const img = new Image();
+      img.onload = () => {
+        const max = 800;
+        const escala = Math.min(1, max / Math.max(img.width, img.height));
+        const c = document.createElement('canvas');
+        c.width = img.width * escala;
+        c.height = img.height * escala;
+        c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+        resolve(c.toDataURL('image/jpeg', 0.8));
+      };
+      img.src = e.target.result;
+    };
+    lector.readAsDataURL(archivo);
+  });
+}
+
+document.getElementById('archivoFoto').addEventListener('change', async e => {
+  const archivo = e.target.files[0];
+  if (!archivo) return;
+  fotoActual = await reducirImagen(archivo);
+  const vista = document.getElementById('vista');
+  vista.src = fotoActual;
+  vista.style.display = 'block';
+  document.getElementById('resultado').innerHTML = '';
+  document.getElementById('btnGuardar').style.display = 'none';
+  identificar();
+});
+
+async function identificar() {
+  const clave = localStorage.getItem('clave');
+  const estado = document.getElementById('estado');
+  if (!clave) { estado.textContent = 'Primero pega tu clave en Ajustes.'; return; }
+  estado.textContent = 'Identificando... 🔍';
+  const base64 = fotoActual.split(',')[1];
+  const pregunta = 'Mira esta foto de una moneda o billete. Responde SOLO con un JSON válido, sin texto extra, con estas claves: nombre (nombre de la moneda o billete con denominación), pais (país de origen), epoca (año o época aproximada), donde_encontrar (en qué lugares es más probable encontrarla hoy en día, por ejemplo qué países o regiones, si es de circulación, de coleccionista, etc.), dato_curioso (un dato breve). Si no es una moneda o billete, pon nombre como "No identificado" y explica en donde_encontrar. Escribe todo en español.';
+  try {
+    const resp = await fetch('https://api.anthropic.com/v1/messages', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-api-key': clave,
+        'anthropic-version': '2023-06-01',
+        'anthropic-dangerous-direct-browser-access': 'true'
+      },
+      body: JSON.stringify({
+        model: 'claude-sonnet-4-5',
+        max_tokens: 600,
+        messages: [{ role: 'user', content: [
+          { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: base64 } },
+          { type: 'text', text: pregunta }
+        ]}]
+      })
+    });
+    const datos = await resp.json();
+    if (datos.error) throw new Error(datos.error.message);
+    let texto = datos.content[0].text.trim();
+    texto = texto.replace(/```json|```/g, '').trim();
+    resultadoActual = JSON.parse(texto);
+    estado.textContent = '';
+    document.getElementById('resultado').innerHTML = tarjetaHTML(resultadoActual, null);
+    document.getElementById('btnGuardar').style.display = 'block';
+  } catch (err) {
+    estado.textContent = 'Error: ' + err.message;
+  }
+}
+
+function tarjetaHTML(r, foto) {
+  return '<div class="tarjeta">' +
+    (foto ? '<img src="' + foto + '">' : '') +
+    '<h3>' + r.nombre + '</h3>' +
+    '<p><b>🌍 País:</b> ' + r.pais + '</p>' +
+    '<p><b>📅 Época:</b> ' + r.epoca + '</p>' +
+    '<p><b>📍 Dónde encontrarla:</b> ' + r.donde_encontrar + '</p>' +
+    '<p><b>💡 Dato curioso:</b> ' + r.dato_curioso + '</p>' +
+    '</div>';
+}
+
+function guardar() {
+  if (!resultadoActual) return;
+  const coleccion = JSON.parse(localStorage.getItem('coleccion') || '[]');
+  coleccion.unshift({ foto: fotoActual, info: resultadoActual });
+  try {
+    localStorage.setItem('coleccion', JSON.stringify(coleccion));
+    alert('¡Guardada en tu colección!');
+    document.getElementById('btnGuardar').style.display = 'none';
+  } catch (e) {
+    alert('Ya no hay espacio para más fotos guardadas.');
+  }
+}
+
+function pintarColeccion() {
+  const coleccion = JSON.parse(localStorage.getItem('coleccion') || '[]');
+  const lista = document.getElementById('lista');
+  if (coleccion.length === 0) { lista.innerHTML = '<p>Aún no tienes nada guardado.</p>'; return; }
+  lista.innerHTML = coleccion.map((item, i) =>
+    tarjetaHTML(item.info, item.foto) +
+    '<button class="boton" style="background:#a33" onclick="borrar(' + i + ')">🗑 Quitar</button>'
+  ).join('');
+}
+
+function borrar(i) {
+  const coleccion = JSON.parse(localStorage.getItem('coleccion') || '[]');
+  coleccion.splice(i, 1);
+  localStorage.setItem('coleccion', JSON.stringify(coleccion));
+  pintarColeccion();
+}
+</script>
+</body>
+</html>
